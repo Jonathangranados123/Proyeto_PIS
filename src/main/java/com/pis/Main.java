@@ -18,7 +18,7 @@ public class Main {
 
             // Nombre pedido: a1_matricula.txt
             // Puedes ponerlo en el root del proyecto o en /logs
-            Path log = Path.of("a1_al03060325.txt").toAbsolutePath().normalize();
+            Path log = Path.of("a1_prueba.txt").toAbsolutePath().normalize();
 
             BenchmarkHTMLService service = new BenchmarkHTMLService();
             var result = service.run(datasetDir, log);

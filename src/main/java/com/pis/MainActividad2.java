@@ -16,7 +16,7 @@ public class MainActividad2 {
             Path outputDir = Path.of("data", "plain").toAbsolutePath().normalize();
 
             // Log pedido por la actividad:
-            Path log = Path.of("a2_al03060325").toAbsolutePath().normalize();
+            Path log = Path.of("a2_prueba").toAbsolutePath().normalize();
 
             new Actividad2Runner().run(datasetDir, outputDir, log);
 

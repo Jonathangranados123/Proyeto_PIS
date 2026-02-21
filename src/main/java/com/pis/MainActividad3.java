@@ -12,7 +12,7 @@ public class MainActividad3 {
             PlainTextPathResolver.validate(plainDir);
 
             Path outputDir = Path.of("data", "words").toAbsolutePath().normalize();
-            Path log = Path.of("a3_matricula.txt").toAbsolutePath().normalize();
+            Path log = Path.of("a3_prueba.txt").toAbsolutePath().normalize();
 
             System.out.println("Plain dir usado: " + plainDir);
             new Actividad3Runner().run(plainDir, outputDir, log);
