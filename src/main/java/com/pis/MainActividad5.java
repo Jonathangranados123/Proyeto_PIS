@@ -11,10 +11,13 @@ public class MainActividad5 {
         Path consolidado = Path.of("data/consolidated/consolidado.txt")
                 .toAbsolutePath()
                 .normalize();
-        Path output = Path.of("data/frequency").toAbsolutePath();
 
-        new Actividad5Runner().run(consolidado, output);
+        Path outputDir = Path.of("data/frequency")
+                .toAbsolutePath()
+                .normalize();
 
-        System.out.println("Actividad completada.");
+        new Actividad5Runner().run(consolidado, outputDir);
+
+        System.out.println("Actividad 5 completada.");
     }
 }

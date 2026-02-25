@@ -1,44 +1,92 @@
 package servicio;
 
-
-
-import java.io.BufferedWriter;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
-import java.util.List;
-import java.util.Locale;
+import java.util.*;
+import java.util.stream.Stream;
 
 public class Actividad4Runner {
 
-    private final ConsolidationService service = new ConsolidationService();
+    public void run(Path wordsDir, Path outputDir) throws Exception {
 
-    public void run(Path wordsDir, Path outputFile, Path logFile) throws IOException {
+        Files.createDirectories(outputDir);
 
-        long programStart = System.nanoTime();
-        long processStart = System.nanoTime();
+        Path consolidatedFile = outputDir.resolve("consolidado.txt");
+        Path logFile = outputDir.resolve("a4_matricula.txt");
 
-        List<String> consolidated = service.consolidateWords(wordsDir);
+        long startTotal = System.nanoTime();
 
-        service.writeConsolidated(outputFile, consolidated);
+        List<String> allWords = new ArrayList<>();
 
-        long processEnd = System.nanoTime();
-        long programEnd = System.nanoTime();
+        try (var log = Files.newBufferedWriter(logFile, StandardCharsets.UTF_8)) {
 
-        double processTime = (processEnd - processStart) / 1_000_000_000.0;
-        double totalTime = (programEnd - programStart) / 1_000_000_000.0;
+            long startConsolidado = System.nanoTime();
 
-        try (BufferedWriter log = Files.newBufferedWriter(
-                logFile,
-                StandardCharsets.UTF_8,
-                StandardOpenOption.CREATE,
-                StandardOpenOption.TRUNCATE_EXISTING)) {
+            try (Stream<Path> files = Files.list(wordsDir)) {
 
+                for (Path file : files.toList()) {
+
+                    if (!Files.isRegularFile(file)) continue;
+
+                    long startFile = System.nanoTime();
+
+                    try (Stream<String> lines =
+                                 Files.lines(file, StandardCharsets.UTF_8)) {
+
+                        lines
+                                .map(String::trim)
+                                .filter(s -> !s.isEmpty())
+                                .forEach(word ->
+                                        allWords.add(word.toLowerCase(Locale.ROOT))
+                                );
+                    }
+
+                    long endFile = System.nanoTime();
+
+                    double fileTime =
+                            (endFile - startFile) / 1_000_000_000.0;
+
+                    log.write(file.toAbsolutePath()
+                            + "\t"
+                            + String.format(Locale.US, "%.2f", fileTime));
+                    log.newLine();
+                }
+            }
+
+            // ordenar alfabéticamente
+            Collections.sort(allWords);
+
+            // escribir consolidado
+            try (var writer =
+                         Files.newBufferedWriter(consolidatedFile,
+                                 StandardCharsets.UTF_8)) {
+
+                for (String word : allWords) {
+                    writer.write(word);
+                    writer.newLine();
+                }
+            }
+
+            long endConsolidado = System.nanoTime();
+            long endTotal = System.nanoTime();
+
+            double consolidadoTime =
+                    (endConsolidado - startConsolidado) / 1_000_000_000.0;
+
+            double totalTime =
+                    (endTotal - startTotal) / 1_000_000_000.0;
+
+            log.newLine();
             log.write("tiempo total en crear el archivo consolidado: "
-                    + String.format(Locale.US, "%.2f", processTime) + " segundos");
+                    + String.format(Locale.US, "%.2f", consolidadoTime)
+                    + " segundos");
             log.newLine();
             log.write("tiempo total de ejecucion: "
-                    + String.format(Locale.US, "%.2f", totalTime) + " segundos");
+                    + String.format(Locale.US, "%.2f", totalTime)
+                    + " segundos");
         }
+
+        System.out.println("Actividad 4 completada correctamente.");
     }
 }

@@ -3,9 +3,7 @@ package servicio;
 import java.io.*;
 import java.nio.charset.*;
 import java.nio.file.*;
-import java.util.Locale;
-import java.util.NavigableSet;
-import java.util.TreeSet;
+import java.util.*;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -13,7 +11,7 @@ public class WordListService {
 
     // Letras (incluye acentos) + dígitos, con '-' o '\'' internos opcionales
     private static final Pattern WORD_PATTERN =
-            Pattern.compile("[\\p{L}\\p{Nd}]+(?:[-'][\\p{L}\\p{Nd}]+)*");
+            Pattern.compile("[\\p{L}]+(?:[-'][\\p{L}]+)*");
 
     // Para no fallar si hay caracteres raros
     private static Reader safeReader(Path p) throws IOException {
@@ -27,8 +25,9 @@ public class WordListService {
      * Extrae palabras, las normaliza a minúsculas y las ordena.
      * Devuelve un set ordenado (únicas).
      */
-    public NavigableSet<String> extractSortedUniqueWords(Path inputTxt) throws IOException {
-        NavigableSet<String> words = new TreeSet<>();
+    public List<String> extractWords(Path inputTxt) throws IOException {
+
+        List<String> words = new ArrayList<>();
 
         try (BufferedReader br = new BufferedReader(safeReader(inputTxt))) {
             String line;
@@ -36,28 +35,26 @@ public class WordListService {
                 Matcher m = WORD_PATTERN.matcher(line);
                 while (m.find()) {
                     String w = m.group().toLowerCase(Locale.ROOT);
-                    words.add(w);
+                    words.add(w); // ahora sí guarda TODAS las ocurrencias
                 }
             }
         }
 
-        return words;
+        return words.stream()
+                .sorted()
+                .toList();
     }
-
     /**
      * Escribe una palabra por línea, con CRLF explícito (\r\n).
      */
-    public void writeWords(Path outputFile, NavigableSet<String> words) throws IOException {
-        Path parent = outputFile.toAbsolutePath().normalize().getParent();
-        if (parent != null) Files.createDirectories(parent);
+    public void writeWords(Path output, List<String> words) throws IOException {
 
-        try (BufferedWriter w = Files.newBufferedWriter(
-                outputFile, StandardCharsets.UTF_8,
-                StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING)) {
+        Files.createDirectories(output.getParent());
 
+        try (BufferedWriter bw = Files.newBufferedWriter(output, StandardCharsets.UTF_8)) {
             for (String word : words) {
-                w.write(word);
-                w.write("\r\n"); // CRLF (char 13 + char 10)
+                bw.write(word);
+                bw.newLine();
             }
         }
     }

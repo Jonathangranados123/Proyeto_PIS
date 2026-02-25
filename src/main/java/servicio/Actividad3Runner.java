@@ -36,7 +36,7 @@ public class Actividad3Runner {
 
                 long t0 = System.nanoTime();
                 try {
-                    var words = service.extractSortedUniqueWords(in);
+                    var words = service.extractWords(in);
                     service.writeWords(outFile, words);
 
                     long t1 = System.nanoTime();
