@@ -137,19 +137,60 @@ public class Actividad8Runner {
     }
 
     private void writeHashDictionaryToFile(HashDictionary dict, Path out) throws IOException {
+
+        // 1) Decide anchos (puedes fijarlos o calcularlos)
+        int tokenW = 20;   // columna Token (ajústala si quieres)
+        int docW   = 4;    // columna #Doc
+        int postW  = 8;    // columna Posting
+
+        // Si quieres que el ancho del token sea automático (más “pro”):
+        // int tokenW = Math.max(13, maxTokenLength(dict) + 2);
+
         try (BufferedWriter w = Files.newBufferedWriter(out, StandardCharsets.UTF_8)) {
-            // Formato ASCII: token;#doc;postingStart
-            // Vacío: ;0;-1
             for (int i = 0; i < dict.size(); i++) {
                 HashDictionary.Entry e = dict.entryAt(i);
-                if (e == null) {
-                    w.write(";0;-1");
-                } else {
-                    w.write(e.token + ";" + e.docCount + ";" + e.postingStart);
-                }
+
+                String token = (e == null) ? "" : e.token;
+                String doc   = (e == null) ? "0" : Integer.toString(e.docCount);
+                String post  = (e == null) ? "-1" : Integer.toString(e.postingStart);
+
+                // Formato tipo tabla: token (izq) + #doc (der) + posting (der)
+                w.write(padRight(token, tokenW));
+                w.write(padLeft(doc, docW));
+                w.write(padLeft(post, postW));
                 w.newLine();
             }
         }
+    }
+
+    private String padRight(String s, int w) {
+        if (s == null) s = "";
+        if (s.length() >= w) return s.substring(0, w);
+        StringBuilder sb = new StringBuilder(w);
+        sb.append(s);
+        while (sb.length() < w) sb.append(' ');
+        return sb.toString();
+    }
+
+    private String padLeft(String s, int w) {
+        if (s == null) s = "";
+        if (s.length() >= w) return s.substring(s.length() - w);
+        StringBuilder sb = new StringBuilder(w);
+        while (sb.length() + s.length() < w) sb.append(' ');
+        sb.append(s);
+        return sb.toString();
+    }
+
+    // Opcional (si quieres ancho token automático):
+    private int maxTokenLength(HashDictionary dict) {
+        int max = 0;
+        for (int i = 0; i < dict.size(); i++) {
+            HashDictionary.Entry e = dict.entryAt(i);
+            if (e != null && e.token != null) {
+                max = Math.max(max, e.token.length());
+            }
+        }
+        return max;
     }
 
     // ----------------- Hash Table (Open Addressing: Linear Probing) -----------------

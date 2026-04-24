@@ -1,4 +1,5 @@
 package servicio;
+
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
@@ -11,7 +12,7 @@ public class Actividad10Runner {
     private static final Pattern WORD_PATTERN =
             Pattern.compile("[\\p{L}\\p{Nd}]+(?:[-'][\\p{L}\\p{Nd}]+)*");
 
-    // Mantengo el mismo criterio de A9 para continuidad. Si no quieres este filtro, ponlo en 1.
+    // Criterio (igual que A9/A10): elimina tokens con frecuencia global total < MIN_TOTAL_FREQ
     private static final int MIN_TOTAL_FREQ = 3;
 
     public void run(Path plainDir, Path dataDir, String matricula, Path stoplistPath) throws IOException {
@@ -22,11 +23,11 @@ public class Actividad10Runner {
             throw new IllegalArgumentException("No existe el stoplist: " + stoplistPath.toAbsolutePath());
         }
 
-        Path outDir = dataDir.resolve("a10"); // ✅ no sobreescribe
+        Path outDir = dataDir.resolve("a10");
         Files.createDirectories(outDir);
 
-        Path dictPath = outDir.resolve("diccionario_a10.txt");
-        Path postingPath = outDir.resolve("posting_a10.txt");
+        Path dictPath = outDir.resolve("diccionario_a10.txt"); // <-- ahora SIN padding: token;#doc;start
+        Path postingPath = outDir.resolve("posting_a10.txt");  // <-- mantiene formato fijo docId + peso
         Path logPath = outDir.resolve("a10_" + matricula + ".txt");
 
         Set<String> stopWords = loadStopWords(stoplistPath);
@@ -42,20 +43,15 @@ public class Actividad10Runner {
         Map<String, Map<Integer, Integer>> index = new TreeMap<>();
         // token -> frecuencia global total
         Map<String, Integer> globalFreq = new HashMap<>();
-        // docId -> totalTokens (después de TODOS los filtros finales)
+        // docId -> totalTokens (después de stoplist + len1 + lowfreq)
         Map<Integer, Integer> docTotalTokens = new HashMap<>();
 
-        // Para calcular docTotalTokens correctamente con el filtro de baja frecuencia:
-        // 1) Primero juntamos tf por doc (sin lowfreq), globalFreq
-        // 2) Decidimos tokens que se quedan (lowfreq)
-        // 3) Calculamos docTotalTokens sumando solo tokens que se quedan
-
-        // Guardamos temporalmente por doc: docId -> (token -> freq) (solo tokens ya filtrados por stoplist y len1)
+        // docId -> (token -> freq) (después de stoplist + len1)
         Map<Integer, Map<String, Integer>> tfByDoc = new HashMap<>();
 
         try (BufferedWriter logW = Files.newBufferedWriter(logPath, StandardCharsets.UTF_8)) {
 
-            // ---- PASO 1: procesar cada archivo (tiempo por archivo) ----
+            // PASO 1: tokenizar por documento (filtra stoplist y len1) + medir tiempo por archivo
             for (Path docPath : plainFiles) {
                 long t0 = System.nanoTime();
 
@@ -80,7 +76,6 @@ public class Actividad10Runner {
                     }
                 }
 
-                // Guardar y acumular global
                 tfByDoc.put(docId, tfDoc);
                 for (Map.Entry<String, Integer> e : tfDoc.entrySet()) {
                     globalFreq.merge(e.getKey(), e.getValue(), Integer::sum);
@@ -92,8 +87,7 @@ public class Actividad10Runner {
                 logW.newLine();
             }
 
-            // ---- PASO 2: decidir tokens que se quedan (low frequency) ----
-            // keptTokens en orden alfabético (TreeMap)
+            // PASO 2: decidir tokens que se quedan (low frequency)
             List<String> keptTokens = new ArrayList<>();
             for (String token : globalFreq.keySet()) {
                 if (globalFreq.getOrDefault(token, 0) >= MIN_TOTAL_FREQ) {
@@ -102,7 +96,7 @@ public class Actividad10Runner {
             }
             keptTokens.sort(String::compareTo);
 
-            // ---- PASO 3: construir index SOLO con tokens kept + calcular docTotalTokens (denominador) ----
+            // PASO 3: construir index SOLO con tokens kept + calcular docTotalTokens
             for (Map.Entry<Integer, Map<String, Integer>> docEntry : tfByDoc.entrySet()) {
                 int docId = docEntry.getKey();
                 Map<String, Integer> tfDoc = docEntry.getValue();
@@ -111,25 +105,16 @@ public class Actividad10Runner {
                 for (String token : keptTokens) {
                     Integer freq = tfDoc.get(token);
                     if (freq != null) {
-                        index.computeIfAbsent(token, k -> new TreeMap<>())
-                                .put(docId, freq);
+                        index.computeIfAbsent(token, k -> new TreeMap<>()).put(docId, freq);
                         totalKept += freq;
                     }
                 }
                 docTotalTokens.put(docId, totalKept);
             }
 
-            // ---- PASO 4: calcular máximos para tamaños de columnas ----
-            int maxTokenLen = keptTokens.stream().mapToInt(String::length).max().orElse(1);
-            int maxDocCount = index.values().stream().mapToInt(Map::size).max().orElse(0);
-
-            // postingStart máximo: suma total de registros posting
-            int totalPostingRecords = index.values().stream().mapToInt(Map::size).sum();
-            int maxPostingStart = Math.max(0, totalPostingRecords - 1);
-
+            // PASO 4: calcular anchos para POSTING (docId + peso) con tamaño fijo
             int maxDocId = docTotalTokens.keySet().stream().mapToInt(Integer::intValue).max().orElse(0);
 
-            // maxWeight (necesario para ancho)
             double maxWeight = 0.0;
             for (Map.Entry<String, Map<Integer, Integer>> te : index.entrySet()) {
                 for (Map.Entry<Integer, Integer> pe : te.getValue().entrySet()) {
@@ -143,25 +128,13 @@ public class Actividad10Runner {
                 }
             }
 
-            // ---- PASO 5: decidir tamaños (recordLen compatible con 80) ----
-            // Diccionario: token + #doc + postingStart
-            int docW = Math.max(3, digits(maxDocCount));
-            int startW = Math.max(4, digits(maxPostingStart));
-            int tokenWMin = Math.max(13, maxTokenLen);
-
-            int dictRecLen = chooseRecordLen(tokenWMin + docW + startW);
-            int tokenW = dictRecLen - docW - startW;
-
-            // Posting: DocID + Peso (3 decimales)
             int docIdW = Math.max(3, digits(maxDocId));
             int weightWMin = Math.max(7, weightWidth(maxWeight, 3));
-            int postRecLen = chooseRecordLen(docIdW + weightWMin);
+            int postRecLen = chooseRecordLen(docIdW + weightWMin); // normalmente 10
             int weightW = postRecLen - docIdW;
 
-            // ---- PASO 6: escribir diccionario + posting con pesos ----
+            // PASO 5: escribir DICCIONARIO sin padding: token;#doc;postingStart
             int postingPos = 0;
-
-            // Diccionario (secuencial): token | #doc | postingStart (fixed width)
             try (BufferedWriter dictWri = Files.newBufferedWriter(dictPath, StandardCharsets.UTF_8)) {
                 for (String token : keptTokens) {
                     Map<Integer, Integer> postings = index.get(token);
@@ -170,15 +143,14 @@ public class Actividad10Runner {
                     int docCount = postings.size();
                     int start = postingPos;
 
-                    dictWri.write(padRight(token, tokenW));
-                    dictWri.write(padLeft(Integer.toString(docCount), docW));
-                    dictWri.write(padLeft(Integer.toString(start), startW));
-                    dictWri.write("\n"); // uso '\n' fijo
+                    dictWri.write(token + ";" + docCount + ";" + start);
+                    dictWri.newLine();
+
                     postingPos += docCount;
                 }
             }
 
-            // Posting: DocID | Peso (fixed width)
+            // PASO 6: escribir POSTING con peso (tamaño fijo)
             try (BufferedWriter postWri = Files.newBufferedWriter(postingPath, StandardCharsets.UTF_8)) {
                 for (String token : keptTokens) {
                     Map<Integer, Integer> postings = index.get(token);
@@ -189,7 +161,6 @@ public class Actividad10Runner {
                         int freq = pe.getValue();
                         int denom = docTotalTokens.getOrDefault(docId, 0);
 
-                        // si denom=0 (muy raro), evita /0
                         double weight = (denom == 0) ? 0.0 : (freq * 100.0) / denom;
 
                         postWri.write(padLeft(Integer.toString(docId), docIdW));
@@ -199,7 +170,7 @@ public class Actividad10Runner {
                 }
             }
 
-            // ---- PASO 7: log resumen ----
+            // PASO 7: log resumen + total
             long totalEnd = System.nanoTime();
             double totalSecs = (totalEnd - totalStart) / 1_000_000_000.0;
 
@@ -209,8 +180,6 @@ public class Actividad10Runner {
             logW.write("MIN_TOTAL_FREQ: " + MIN_TOTAL_FREQ);
             logW.newLine();
             logW.write("Tokens kept: " + keptTokens.size());
-            logW.newLine();
-            logW.write("Dict widths: token=" + tokenW + ", #doc=" + docW + ", start=" + startW + " (recLen=" + dictRecLen + ")");
             logW.newLine();
             logW.write("Posting widths: docId=" + docIdW + ", weight=" + weightW + " (recLen=" + postRecLen + ")");
             logW.newLine();
@@ -280,20 +249,12 @@ public class Actividad10Runner {
         for (int d : divisors) {
             if (needed <= d && (80 % d == 0)) return d;
         }
-        // si needed > 80, usa múltiplo de 80 (160,240,...)
         int mul = ((needed + 79) / 80) * 80;
         return mul;
     }
 
-    private static String padRight(String s, int w) {
-        if (s.length() >= w) return s.substring(0, w);
-        StringBuilder sb = new StringBuilder(w);
-        sb.append(s);
-        while (sb.length() < w) sb.append(' ');
-        return sb.toString();
-    }
-
     private static String padLeft(String s, int w) {
+        if (s == null) s = "";
         if (s.length() >= w) return s.substring(s.length() - w);
         StringBuilder sb = new StringBuilder(w);
         while (sb.length() + s.length() < w) sb.append(' ');
@@ -302,10 +263,8 @@ public class Actividad10Runner {
     }
 
     private static String formatFixedDouble(double val, int width, int decimals) {
-        // width incluye todo el número (espacios + dígitos + punto)
-        String fmt = "%"+width+"."+decimals+"f";
+        String fmt = "%" + width + "." + decimals + "f";
         String s = String.format(Locale.US, fmt, val);
-        // si se desborda, recorta por la izquierda (último recurso)
         if (s.length() > width) return s.substring(s.length() - width);
         return s;
     }
