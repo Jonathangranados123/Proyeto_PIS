@@ -8,48 +8,79 @@ import java.util.*;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+/**
+ * Runner completo para BÚSQUEDA OPTIMIZADA (sin cargar diccionario/posting/documents a memoria en la consulta).
+ *
+ * Genera 2 índices:
+ *  - data/a13/stop/
+ *  - data/a13/nostop/
+ *
+ * Archivos por índice:
+ *  - diccionario_hash.txt  (hash table en archivo, registros fijos)
+ *  - posting.txt           (registros fijos docId+peso)
+ *  - documents.txt         (registros fijos docId+nombre)
+ *
+ * Consulta:
+ *  - Lee token -> hash(token) -> lee slot en diccionario_hash -> obtiene (#doc, start)
+ *  - Lee #doc registros desde posting (RandomAccessFile)
+ *  - Acumula score por doc
+ *  - Top 10, traduce docId -> nombre usando documents (RandomAccessFile)
+ */
 public class Actividad13Runner {
 
-    // Tokenización (similar a tus actividades)
+    // -------------------------- CONFIG --------------------------
+
+    // Tokenización base
     private static final Pattern WORD_PATTERN =
             Pattern.compile("[\\p{L}\\p{Nd}]+(?:[-'][\\p{L}\\p{Nd}]+)*");
 
-    // Para que "nostop" tenga muchos tokens, no filtramos por baja frecuencia
+    // Para que "nostop" tenga muchos tokens
     private static final int MIN_TOTAL_FREQ = 1;
 
-    // Formatos fijos para acceso aleatorio (como la figura)
-    // Diccionario hash: token(13) + #doc(3) + start(4) = 20 chars + '\n'
-    private static final int DICT_REC_CHARS = 20;
-    private static final int DICT_REC_BYTES = 21;
+    // Anchos fijos (ASCII, 1 byte por char)
+    private static final int TOKEN_W = 13;   // como el ejemplo "Char 13"
+    private static final int DOC_W   = 3;    // #Doc (hasta 999)
+    // IMPORTANTE: start necesita más que 4 dígitos (tu posting tiene cientos de miles de registros)
+    private static final int START_W = 7;    // soporta hasta 9,999,999 registros (seguro)
 
-    // Posting: docId(3) + weight(7) = 10 chars + '\n'
+    // diccionario_hash: token(13)+doc(3)+start(7) = 23 chars + '\n' = 24 bytes
+    private static final int DICT_REC_CHARS = TOKEN_W + DOC_W + START_W;  // 23
+    private static final int DICT_REC_BYTES = DICT_REC_CHARS + 1;         // 24
+
+    // posting: docId(3)+weight(7)=10 chars + '\n' = 11 bytes
     private static final int POST_REC_CHARS = 10;
     private static final int POST_REC_BYTES = 11;
 
-    // Documents: docId(3) + space(1) + name(12) = 16 chars + '\n'
+    // documents: docId(3) + space(1) + name(12) = 16 chars + '\n' = 17 bytes
     private static final int DOC_REC_CHARS = 16;
     private static final int DOC_REC_BYTES = 17;
 
-    // Archivos dentro de cada versión
     private static final String DICT_HASH_FILE = "diccionario_hash.txt";
-    private static final String POST_FILE = "posting.txt";
-    private static final String DOCS_FILE = "documents.txt";
+    private static final String POST_FILE      = "posting.txt";
+    private static final String DOCS_FILE      = "documents.txt";
 
-    // ---------------- API principal ----------------
+    // -------------------------- PUBLIC API --------------------------
 
-    /** Genera índices stop y nostop en data/a13/ si no existen */
-    public void ensureIndexes(Path plainDir, Path dataDir, Path stoplistPath) throws IOException {
+    /** Genera ambos índices (stop y nostop) si no existen. */
+    public void ensureIndexes(Path plainDir, Path dataDir, Path stoplistPath, boolean rebuild) throws IOException {
         Path base = dataDir.resolve("a13");
         Path stopDir = base.resolve("stop");
         Path noStopDir = base.resolve("nostop");
         Files.createDirectories(stopDir);
         Files.createDirectories(noStopDir);
 
-        if (!hasIndexFiles(stopDir)) buildIndex(plainDir, stopDir, stoplistPath, true);
-        if (!hasIndexFiles(noStopDir)) buildIndex(plainDir, noStopDir, stoplistPath, false);
+        if (rebuild || !hasIndexFiles(stopDir)) {
+            buildIndex(plainDir, stopDir, stoplistPath, true);
+        }
+        if (rebuild || !hasIndexFiles(noStopDir)) {
+            buildIndex(plainDir, noStopDir, stoplistPath, false);
+        }
     }
 
-    /** Ejecuta una consulta (varios tokens) con búsqueda optimizada y devuelve Top 10 */
+    /**
+     * Ejecuta consulta optimizada (Top 10) en stop y nostop.
+     * Retorna líneas listas para imprimir/guardar.
+     */
     public List<String> queryOptimizada(Path dataDir, String queryLine) throws IOException {
         List<String> tokens = splitAndNormalizeQuery(queryLine);
         if (tokens.isEmpty()) return List.of("Consulta vacía.");
@@ -72,14 +103,14 @@ public class Actividad13Runner {
         return out;
     }
 
-    // ---------------- BUILD (crear archivos) ----------------
+    // -------------------------- BUILD INDEX --------------------------
 
     private void buildIndex(Path plainDir, Path outDir, Path stoplistPath, boolean useStoplist) throws IOException {
         if (!Files.isDirectory(plainDir)) {
             throw new IllegalArgumentException("No existe el directorio plain: " + plainDir.toAbsolutePath());
         }
 
-        Set<String> stopWords = new HashSet<>();
+        Set<String> stopWords = Collections.emptySet();
         if (useStoplist) {
             if (!Files.exists(stoplistPath)) {
                 throw new IllegalArgumentException("No existe stoplist: " + stoplistPath.toAbsolutePath());
@@ -96,34 +127,38 @@ public class Actividad13Runner {
         Path postPath = outDir.resolve(POST_FILE);
         Path docsPath = outDir.resolve(DOCS_FILE);
 
-        // 1) docID (1..N) y documents.txt (tamaño fijo)
+        // 1) docID (1..N) en orden de nombre
         Map<Path, Integer> docIdByPath = new HashMap<>();
         int id = 1;
         for (Path p : docs) {
-            docIdByPath.put(p, id);
-            id++;
+            docIdByPath.put(p, id++);
         }
+
+        // 2) documents.txt fijo (para acceso aleatorio)
         writeDocumentsFixed(docs, docIdByPath, docsPath);
 
-        // 2) tokenizar por doc y globalFreq (en memoria: build puede usar memoria)
+        // 3) TF por doc y globalFreq
         Map<Integer, Map<String, Integer>> tfByDoc = new HashMap<>();
         Map<String, Integer> globalFreq = new HashMap<>();
 
         for (Path p : docs) {
             int docId = docIdByPath.get(p);
-            Map<String, Integer> tfDoc = new HashMap<>();
 
+            Map<String, Integer> tfDoc = new HashMap<>();
             try (BufferedReader br = Files.newBufferedReader(p, StandardCharsets.UTF_8)) {
                 String line;
                 while ((line = br.readLine()) != null) {
                     Matcher m = WORD_PATTERN.matcher(line);
                     while (m.find()) {
                         String token = normalizeToken(m.group());
-
                         if (token.isEmpty()) continue;
+
+                        // Filtro de 1 char (como en A9/A10). Esto elimina "0", "a", etc.
                         if (token.length() == 1) continue;
+
                         if (useStoplist && stopWords.contains(token)) continue;
 
+                        token = key13(token); // IMPORTANT: la clave real está limitada a 13 chars
                         tfDoc.merge(token, 1, Integer::sum);
                     }
                 }
@@ -135,14 +170,13 @@ public class Actividad13Runner {
             }
         }
 
-        // 3) lowfreq (aquí MIN_TOTAL_FREQ=1 por default)
-        List<String> keptTokens = new ArrayList<>();
+        // 4) lowfreq
+        Set<String> kept = new HashSet<>();
         for (Map.Entry<String, Integer> e : globalFreq.entrySet()) {
-            if (e.getValue() >= MIN_TOTAL_FREQ) keptTokens.add(e.getKey());
+            if (e.getValue() >= MIN_TOTAL_FREQ) kept.add(e.getKey());
         }
-        keptTokens.sort(String::compareTo);
 
-        // 4) índice invertido token -> (docId -> freq) + totalTokens por doc
+        // 5) índice invertido token -> (docId -> freq) + totalTokensDoc
         Map<String, Map<Integer, Integer>> index = new TreeMap<>();
         Map<Integer, Integer> docTotalTokens = new HashMap<>();
 
@@ -154,8 +188,7 @@ public class Actividad13Runner {
             for (Map.Entry<String, Integer> e : tfDoc.entrySet()) {
                 String token = e.getKey();
                 int freq = e.getValue();
-                if (!globalFreq.containsKey(token)) continue;
-                if (globalFreq.get(token) < MIN_TOTAL_FREQ) continue;
+                if (!kept.contains(token)) continue;
 
                 index.computeIfAbsent(token, k -> new TreeMap<>()).put(docId, freq);
                 total += freq;
@@ -163,14 +196,15 @@ public class Actividad13Runner {
             docTotalTokens.put(docId, total);
         }
 
-        // 5) Crear posting secuencial y calcular start por token
-        Map<String, DictValue> dictValues = new HashMap<>(); // token -> (#doc,start)
+        // 6) posting secuencial + dictValues
+        Map<String, DictValue> dictValues = new HashMap<>();
         int postingPos = 0;
 
         try (BufferedWriter postW = Files.newBufferedWriter(postPath, StandardCharsets.UTF_8)) {
-            for (String token : keptTokens) {
-                Map<Integer, Integer> postings = index.get(token);
-                if (postings == null || postings.isEmpty()) continue;
+            for (Map.Entry<String, Map<Integer, Integer>> te : index.entrySet()) {
+                String token = te.getKey();
+                Map<Integer, Integer> postings = te.getValue();
+                if (postings.isEmpty()) continue;
 
                 int docCount = postings.size();
                 int start = postingPos;
@@ -193,50 +227,42 @@ public class Actividad13Runner {
             }
         }
 
-        // 6) Crear diccionario hash table (en memoria) y bajarlo a archivo fijo (20 chars)
+        // 7) hash table en archivo (MISMO hash en build y query): hash19 + linear probing
         int tokensCount = dictValues.size();
         int tableSize = nextPrime((int) Math.ceil(tokensCount / 0.70));
 
         DictSlot[] table = new DictSlot[tableSize];
-        long collisions = 0;
-
         for (Map.Entry<String, DictValue> e : dictValues.entrySet()) {
-            String token = e.getKey();
+            String token = e.getKey(); // ya es key13
             DictValue v = e.getValue();
 
             int idx0 = hash19(token, tableSize);
             int idx = idx0;
-
             while (table[idx] != null) {
-                collisions++;
                 idx = (idx + 1) % tableSize;
                 if (idx == idx0) break;
             }
             table[idx] = new DictSlot(token, v.docCount, v.start);
         }
 
-        // Dump fijo por slot (para búsqueda optimizada)
+        // dump fijo por slot
         try (BufferedWriter dictW = Files.newBufferedWriter(dictPath, StandardCharsets.UTF_8)) {
-            for (int iSlot = 0; iSlot < tableSize; iSlot++) {
-                DictSlot s = table[iSlot];
+            for (int i = 0; i < tableSize; i++) {
+                DictSlot s = table[i];
 
                 String token = (s == null) ? "" : s.token;
-                String docC = (s == null) ? "0" : Integer.toString(s.docCount);
+                String docC  = (s == null) ? "0" : Integer.toString(s.docCount);
                 String start = (s == null) ? "-1" : Integer.toString(s.start);
 
-                // token(13) + doc(3) + start(4) = 20
-                dictW.write(padRight(token, 13));
-                dictW.write(padLeft(docC, 3));
-                dictW.write(padLeft(start, 4));
+                dictW.write(padRight(token, TOKEN_W));
+                dictW.write(padLeft(docC, DOC_W));
+                dictW.write(padLeft(start, START_W));
                 dictW.write("\n");
             }
         }
-
-        // (opcional) podrías registrar collisions en un log si lo necesitas
-        // pero la consigna aquí pidió archivo de resultados, no log.
     }
 
-    // ---------------- QUERY OPTIMIZADA (sin cargar archivos completos) ----------------
+    // -------------------------- OPTIMIZED QUERY (no load to memory) --------------------------
 
     private List<String> queryOneIndexOptimized(Path indexDir, List<String> tokens) throws IOException {
         Path dictPath = indexDir.resolve(DICT_HASH_FILE);
@@ -249,14 +275,14 @@ public class Actividad13Runner {
 
         int tableSize = (int) (Files.size(dictPath) / DICT_REC_BYTES);
 
-        // docId -> score (se acumula por token)
+        // docId -> score
         Map<Integer, Double> scores = new HashMap<>();
 
-        for (String token : tokens) {
+        for (String tokenRaw : tokens) {
+            String token = key13(tokenRaw); // clave real
             DictValue dv = findTokenInHashFile(dictPath, tableSize, token);
             if (dv == null || dv.docCount <= 0 || dv.start < 0) continue;
 
-            // leer N registros del posting desde start (RandomAccessFile)
             try (RandomAccessFile raf = new RandomAccessFile(postPath.toFile(), "r")) {
                 for (int i = 0; i < dv.docCount; i++) {
                     long offset = (long) (dv.start + i) * POST_REC_BYTES;
@@ -278,7 +304,7 @@ public class Actividad13Runner {
 
         if (scores.isEmpty()) return List.of("0 resultados");
 
-        // Top 10 por score desc
+        // Top 10
         PriorityQueue<DocScore> pq = new PriorityQueue<>(
                 Comparator.comparingDouble((DocScore d) -> d.score).thenComparingInt(d -> d.docId)
         );
@@ -299,7 +325,6 @@ public class Actividad13Runner {
             return Integer.compare(a.docId, b.docId);
         });
 
-        // Convertir docId -> nombre leyendo documents por acceso aleatorio (sin cargar todo)
         List<String> out = new ArrayList<>();
         out.add("Top documents:");
 
@@ -307,7 +332,7 @@ public class Actividad13Runner {
             for (int i = 0; i < top.size(); i++) {
                 DocScore ds = top.get(i);
                 String name = readDocNameById(rafDocs, ds.docId);
-                out.add((i + 1) + ". " + name + "  (score=" + String.format(Locale.US, "%.4f", ds.score) + ")");
+                out.add((i + 1) + ". " + name + " (score=" + String.format(Locale.US, "%.4f", ds.score) + ")");
             }
         }
 
@@ -330,16 +355,15 @@ public class Actividad13Runner {
 
                 String rec = new String(buf, 0, read, StandardCharsets.UTF_8);
 
-                String recToken = rec.substring(0, 13).trim();
-                int docCount = Integer.parseInt(rec.substring(13, 16).trim());
-                int start = Integer.parseInt(rec.substring(16).trim());
+                String recToken = rec.substring(0, TOKEN_W).trim();
+                int docCount = Integer.parseInt(rec.substring(TOKEN_W, TOKEN_W + DOC_W).trim());
+                int start = Integer.parseInt(rec.substring(TOKEN_W + DOC_W, TOKEN_W + DOC_W + START_W).trim());
 
-                // slot vacío => no encontrado
+                // slot vacío -> no encontrado
                 if (recToken.isEmpty() && docCount == 0 && start == -1) return null;
 
                 if (recToken.equals(token)) return new DictValue(docCount, start);
 
-                // probing
                 idx = (idx + 1) % tableSize;
                 if (idx == idx0) return null;
             }
@@ -347,7 +371,6 @@ public class Actividad13Runner {
     }
 
     private String readDocNameById(RandomAccessFile raf, int docId) throws IOException {
-        // docId es 1..N; registro (docId-1)
         long offset = (long) (docId - 1) * DOC_REC_BYTES;
         if (offset < 0 || offset >= raf.length()) return "docId=" + docId;
 
@@ -357,43 +380,37 @@ public class Actividad13Runner {
         if (read <= 0) return "docId=" + docId;
 
         String rec = new String(buf, 0, read, StandardCharsets.UTF_8);
-        // "ddd name......"
+        // "ddd name........"
         if (rec.length() < 4) return "docId=" + docId;
-        return rec.substring(4).trim(); // nombre
+        return rec.substring(4).trim();
     }
 
-    // ---------------- documents.txt fixed ----------------
+    // -------------------------- DOCUMENTS FIXED --------------------------
 
     private void writeDocumentsFixed(List<Path> docs, Map<Path, Integer> docIdByPath, Path docsPath) throws IOException {
         try (BufferedWriter w = Files.newBufferedWriter(docsPath, StandardCharsets.UTF_8)) {
             for (Path p : docs) {
                 int id = docIdByPath.get(p);
-                String name = toHtmlName(p); // 003.txt -> 003.html
+                String name = toHtmlName(p); // ASCII
 
                 w.write(padLeft(Integer.toString(id), 3));
-                w.write(" ");                 // 1 char
-                w.write(padRight(name, 12));  // 12 chars
-                w.write("\n");                // total 16 + \n
+                w.write(" ");
+                w.write(padRight(name, 12));
+                w.write("\n");
             }
         }
     }
 
-    // ---------------- token normalization ----------------
+    // -------------------------- NORMALIZATION --------------------------
 
-    /**
-     * Normaliza para que:
-     * - minúsculas
-     * - sin acentos (para mantener tamaños fijos y hash consistente)
-     * - conserva [a-z0-9-']
-     */
     private static String normalizeToken(String raw) {
         if (raw == null) return "";
         String s = raw.toLowerCase(Locale.ROOT);
 
-        // quitar diacríticos (á -> a)
+        // quita acentos -> ASCII
         s = Normalizer.normalize(s, Normalizer.Form.NFD).replaceAll("\\p{M}+", "");
 
-        // filtrar caracteres no deseados
+        // conserva solo [a-z0-9-']
         s = s.replaceAll("[^a-z0-9\\-']", "");
         return s.trim();
     }
@@ -401,15 +418,23 @@ public class Actividad13Runner {
     private static List<String> splitAndNormalizeQuery(String line) {
         if (line == null) return List.of();
         String[] parts = line.trim().split("\\s+");
-        LinkedHashSet<String> out = new LinkedHashSet<>();
+        LinkedHashSet<String> set = new LinkedHashSet<>();
         for (String p : parts) {
             String t = normalizeToken(p);
-            if (!t.isEmpty()) out.add(t);
+            if (!t.isEmpty()) {
+                if (t.length() == 1) continue; // mismo filtro que build
+                set.add(key13(t));
+            }
         }
-        return new ArrayList<>(out);
+        return new ArrayList<>(set);
     }
 
-    // ---------------- hash function (sum*19 + char) ----------------
+    private static String key13(String token) {
+        if (token == null) return "";
+        return (token.length() <= TOKEN_W) ? token : token.substring(0, TOKEN_W);
+    }
+
+    // -------------------------- HASH 19 (CONSISTENTE) --------------------------
 
     private static int hash19(String token, int mod) {
         long sum = 0;
@@ -421,7 +446,43 @@ public class Actividad13Runner {
         return (int) idx;
     }
 
-    // ---------------- padding / formatting ----------------
+    // -------------------------- HELPERS --------------------------
+
+    private static boolean hasIndexFiles(Path dir) {
+        return Files.isDirectory(dir)
+                && Files.exists(dir.resolve(DICT_HASH_FILE))
+                && Files.exists(dir.resolve(POST_FILE))
+                && Files.exists(dir.resolve(DOCS_FILE));
+    }
+
+    private static Set<String> loadStopWords(Path stoplistPath) throws IOException {
+        Set<String> set = new HashSet<>();
+        try (BufferedReader br = Files.newBufferedReader(stoplistPath, StandardCharsets.UTF_8)) {
+            String line;
+            while ((line = br.readLine()) != null) {
+                String w = normalizeToken(line);
+                if (!w.isEmpty()) set.add(key13(w));
+            }
+        }
+        return set;
+    }
+
+    private static List<Path> listPlainFiles(Path plainDir) throws IOException {
+        List<Path> files = new ArrayList<>();
+        try (DirectoryStream<Path> ds = Files.newDirectoryStream(plainDir, "*.txt")) {
+            for (Path p : ds) if (Files.isRegularFile(p)) files.add(p);
+        }
+        files.sort(Comparator.comparing(p -> p.getFileName().toString()));
+        return files;
+    }
+
+    private static String toHtmlName(Path plainTxt) {
+        String name = plainTxt.getFileName().toString();
+        if (name.toLowerCase(Locale.ROOT).endsWith(".txt")) {
+            return name.substring(0, name.length() - 4) + ".html";
+        }
+        return name;
+    }
 
     private static String padRight(String s, int w) {
         if (s == null) s = "";
@@ -448,69 +509,6 @@ public class Actividad13Runner {
         return s;
     }
 
-    // ---------------- stoplist / files ----------------
-
-    private static Set<String> loadStopWords(Path stoplistPath) throws IOException {
-        Set<String> set = new HashSet<>();
-        try (BufferedReader br = Files.newBufferedReader(stoplistPath, StandardCharsets.UTF_8)) {
-            String line;
-            while ((line = br.readLine()) != null) {
-                String w = normalizeToken(line);
-                if (!w.isEmpty()) set.add(w);
-            }
-        }
-        return set;
-    }
-
-    private static List<Path> listPlainFiles(Path plainDir) throws IOException {
-        List<Path> files = new ArrayList<>();
-        try (DirectoryStream<Path> ds = Files.newDirectoryStream(plainDir, "*.txt")) {
-            for (Path p : ds) if (Files.isRegularFile(p)) files.add(p);
-        }
-        files.sort(Comparator.comparing(p -> p.getFileName().toString()));
-        return files;
-    }
-
-    private static String toHtmlName(Path plainTxt) {
-        String name = plainTxt.getFileName().toString();
-        if (name.toLowerCase(Locale.ROOT).endsWith(".txt")) {
-            return name.substring(0, name.length() - 4) + ".html";
-        }
-        return name;
-    }
-
-    private static boolean hasIndexFiles(Path dir) {
-        return Files.isDirectory(dir)
-                && Files.exists(dir.resolve(DICT_HASH_FILE))
-                && Files.exists(dir.resolve(POST_FILE))
-                && Files.exists(dir.resolve(DOCS_FILE));
-    }
-
-    // ---------------- small internal classes ----------------
-
-    private static class DictValue {
-        final int docCount;
-        final int start;
-        DictValue(int docCount, int start) { this.docCount = docCount; this.start = start; }
-    }
-
-    private static class DictSlot {
-        final String token;
-        final int docCount;
-        final int start;
-        DictSlot(String token, int docCount, int start) {
-            this.token = token; this.docCount = docCount; this.start = start;
-        }
-    }
-
-    private static class DocScore {
-        final int docId;
-        final double score;
-        DocScore(int docId, double score) { this.docId = docId; this.score = score; }
-    }
-
-    // ---------------- prime helpers ----------------
-
     private static int nextPrime(int n) {
         if (n <= 2) return 2;
         int p = (n % 2 == 0) ? n + 1 : n;
@@ -523,5 +521,30 @@ public class Actividad13Runner {
         if (x % 2 == 0) return x == 2;
         for (int i = 3; i * i <= x; i += 2) if (x % i == 0) return false;
         return true;
+    }
+
+    // -------------------------- INTERNAL STRUCTS --------------------------
+
+    private static class DictValue {
+        final int docCount;
+        final int start;
+        DictValue(int docCount, int start) { this.docCount = docCount; this.start = start; }
+    }
+
+    private static class DictSlot {
+        final String token;
+        final int docCount;
+        final int start;
+        DictSlot(String token, int docCount, int start) {
+            this.token = token;
+            this.docCount = docCount;
+            this.start = start;
+        }
+    }
+
+    private static class DocScore {
+        final int docId;
+        final double score;
+        DocScore(int docId, double score) { this.docId = docId; this.score = score; }
     }
 }

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8">
+    <title>Results</title>
+    <style>
+        body { font-family: Arial, sans-serif; margin: 40px; }
+        .box { max-width: 900px; margin: 0 auto; }
+        h1 { text-align: center; }
+        .section { margin-top: 30px; }
+        a { text-decoration: none; }
+        .score { color: #555; margin-left: 10px; }
+    </style>
+</head>
+<body>
+<div class="box">
+    <h1 th:text="'Results of: ' + ${query}">Results</h1>
+
+    <div class="section">
+        <h2>CON stoplist</h2>
+        <div th:if="${#lists.isEmpty(stopResults)}">0 resultados</div>
+        <ol>
+            <li th:each="it : ${stopResults}">
+                <a th:href="${it.link}" th:text="${it.name}">doc</a>
+                <span class="score" th:text="${it.score}"></span>
+            </li>
+        </ol>
+    </div>
+
+    <div class="section">
+        <h2>SIN stoplist</h2>
+        <div th:if="${#lists.isEmpty(nostopResults)}">0 resultados</div>
+        <ol>
+            <li th:each="it : ${nostopResults}">
+                <a th:href="${it.link}" th:text="${it.name}">doc</a>
+                <span class="score" th:text="${it.score}"></span>
+            </li>
+        </ol>
+    </div>
+
+    <p><a href="/">Nueva búsqueda</a></p>
+</div>
+</body>
+</html>
